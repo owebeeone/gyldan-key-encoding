@@ -1,9 +1,9 @@
 # gyldan-key-encoding design
 
 Status: 16 November 2026. Implementation design for the first build. Requirement
-semantics come from [REQUIREMENTS.md](REQUIREMENTS.md); API names, tag values,
-module layout and adapter conventions below are design proposals. No code or
-runtime validation is claimed by this document.
+semantics and byte forms come from [REQUIREMENTS.md](REQUIREMENTS.md); API
+names, local wrapper types and module layout below are design proposals. No
+code or runtime validation is claimed by this document.
 
 ## Purpose and boundary
 
@@ -41,9 +41,10 @@ The proposed public vocabulary is deliberately local to this library:
 | `EncodedKey` / `KeyView` | Owning canonical tuple bytes / borrowed view. A view expires on owner mutation or destruction. Empty tuple is valid. |
 | `Part` | Decoded kind, direction and value. Text and magnitude results own their bytes; callers do not retain a pointer into a reader temporary buffer. |
 | `KeyReader` | Reads one part at a time from a borrowed view that must outlive it. A complete validation operation consumes the entire tuple. |
-| `Sign` / `Direction` | Named negative/zero/positive and ascending/descending states. |
+| `Sign` / `Direction` | Two public signs, non-negative and negative; ascending and descending directions. Zero decodes with the non-negative sign. |
 | `SignedInteger64`, `UnsignedWord64` | Library-local semantic scalar wrappers at the integer API boundary. |
-| `MagnitudeView` | Borrowed most-significant-first magnitude, consumed during the append call; sign is a separate named input. |
+| `MagnitudeView` | Borrowed least-significant-first magnitude, consumed during the append call; sign is a separate named input. |
+| `IntegerPart` | An owning canonical least-significant-first magnitude and two-state sign, plus an optional signed 64-bit value exactly when representable. |
 | `UuidBytes` | Exactly 16 uninterpreted bytes, with no dependency on the database UUID class. |
 | `ByteCount`, `BytePosition` | Local named quantities for checked length arithmetic, reader position and diagnostic position. |
 | `KeyRange`, `ScanBoundary` | An owned half-open byte interval, or a named empty range. Bounds are not keys and need not decode as tuples. |
@@ -53,7 +54,11 @@ uses local semantic wrappers to respect the stated
 [C++ interface rules](../../dev-docs/CPP_CODING_STANDARDS.md), without adding a
 base dependency. Explicit conversion from host scalar/byte types is confined to
 these boundary types, not spread through the encoder or engine call sites.
-The exact wrapper construction spelling is an implementation handshake.
+A proposed local `KeyTraits` supplies these semantic scalar and byte-position
+types together with an allocation policy; default traits use only standard
+library facilities. Tests substitute a bounded/failing policy without a
+Gyldan dependency. The exact traits and wrapper construction spellings remain
+local implementation choices.
 
 Writer inputs are checked before their new part becomes visible. A rejected
 value or allocation failure leaves the writer's preceding tuple unchanged.
@@ -70,24 +75,24 @@ as a test allocation policy are substitutable.
 
 ## Scalar format and canonicality
 
-The following tag assignment is the local first-build proposal. Its order is
-required; the literal bytes are format choices confined to derived tree keys.
-The codec and golden vectors are the sole owners of these numbers.
+The following tag assignment and payload forms are required by the local
+requirements. The codec and golden vectors implement this definition; engine
+adapters do not choose or expose a second set of primitive tags.
 
 | Kind | Ascending tag | Ascending payload |
 | --- | --- | --- |
 | No value | `10` | None |
-| Boolean | `11` | `00` false, `01` true |
-| Integer | `12` | Sign, optional magnitude length and magnitude, as below |
-| Float | `13` | Eight transformed IEEE binary64 bytes |
-| Text | `14` | Escaped bytes followed by `00 00` |
-| Explicit null | `15` | None |
-| UUID | `16` | Exactly 16 bytes in supplied order |
-| Fixed-width unsigned number | `17` | Exactly eight bytes, most significant first |
+| Boolean | `20` | `00` false, `01` true |
+| Integer | `30` | Sign, optional magnitude length and magnitude, as below |
+| Float | `40` | Eight transformed IEEE binary64 bytes |
+| Text | `50` | Escaped bytes followed by `00 00` |
+| Explicit null | `60` | None |
+| UUID | `70` | Exactly 16 bytes in supplied order |
+| Fixed-width unsigned number | `80` | Exactly eight bytes, most significant first |
 
-Order within one direction is no value, boolean, integer, float, text, explicit
-null, UUID, fixed-width number. Integer and float remain different kinds even
-when numerically equal. A boolean is not an integer. Text is arbitrary bytes:
+Ascending kind order is no value, boolean, integer, float, text, explicit
+null, UUID, fixed-width number; descending reverses it. Integer and float
+remain different kinds even when numerically equal. A boolean is not an integer. Text is arbitrary bytes:
 no locale, Unicode normalization or UTF-8 validation participates in ordering.
 UUIDs are ordered by their supplied bytes, without UUID-version interpretation.
 The fixed-width number is a different kind from a general integer.
@@ -100,11 +105,14 @@ tuple concatenation and descending encoding.
 
 ### Integers
 
-All integer entry points use one encoder. Strip leading magnitude zeros before
-encoding; all-zero magnitudes normalize to sign zero and an empty magnitude.
-A zero sign with a nonzero magnitude is an invalid input. Negative input with
-zero magnitude becomes canonical zero. This is input normalization, whereas
-noncanonical *encoded bytes* are refused by the reader.
+All integer entry points use one encoder. Public magnitude bytes are least
+significant first. Remove zero bytes from their most-significant end, which is
+the end of that input view. Empty and all-zero magnitudes become zero with
+either public sign. The public sign has no third, zero state: the encoder
+derives its internal zero sign byte from the normalized magnitude. Traverse
+nonzero magnitude bytes in reverse order when writing the key; callers never
+reverse the input. This is input normalization, whereas noncanonical *encoded
+bytes* are refused by the reader.
 
 Zero is sign byte `01` with no further payload. A nonzero positive integer has
 sign byte `02`, followed by length and then nonzero-leading magnitude bytes in
@@ -122,6 +130,15 @@ For signed 64-bit input, extract an unsigned magnitude without negating the
 minimum signed integer in the signed domain. Feed that magnitude to the same
 path as an arbitrary-sized input. Thus `1` by either input route has exactly
 the same bytes, and there is no special short-integer key representation.
+
+Decoding returns canonical least-significant-first magnitude bytes, with no
+zero byte at their most-significant end, and the two-state sign. Zero has an
+empty magnitude and non-negative sign. Compute the optional signed 64-bit
+result using unsigned magnitude limits: positive magnitudes may reach
+`INT64_MAX`, negative magnitudes may reach `INT64_MAX + 1`, and the latter
+boundary constructs `INT64_MIN` without signed overflow. Every representable
+value supplies the optional result, including zero and both extrema; values
+one beyond either bound leave it absent.
 
 Length is compared before magnitude, so positive magnitude order is numeric
 order; complementing both reverses it for negatives. The signs place every
@@ -142,10 +159,10 @@ For a nonnegative value set its sign bit; for a negative value complement all
 negative infinity, finite negative values, zero, finite positive values and
 positive infinity correctly. Infinity is allowed; only NaN is excluded.
 
-Decoding reverses the transformation and rejects NaN and the alternate
-negative-zero form as noncanonical. The reader must not silently normalize
-malformed bytes to a valid value, or distinct byte strings would decode as the
-same key.
+Decoding reverses the transformation and rejects NaN as `invalid_value` and
+the alternate negative-zero form as `not_canonical`. The reader must not
+silently normalize malformed bytes to a valid value, or distinct byte strings
+would decode as the same key.
 
 ### Text and descending parts
 
@@ -154,17 +171,19 @@ terminates the part. Any other byte after an escape-leading zero is a bad
 escape. Reaching the end before the terminator is a truncated part.
 
 To mark a part descending, complement its **entire ascending encoding**, tag
-included. Descending tags are therefore `EF` through `E8`. The reader recognizes
-that tag family, uncomplements bytes as it reads the one part, and returns the
+included. Descending tags are `EF`, `DF`, `CF`, `BF`, `AF`, `9F`, `8F`, and
+`7F`, respectively; none is an ascending tag. The reader recognizes the exact
+set of tags, uncomplements bytes as it reads the one part, and returns the
 decoded value with `Direction::descending`. No part tag is `FF` in either
 direction. No delimiter outside the complemented part is needed.
 
 Because part encodings are prefix-free, complementing every byte reverses the
 comparison for that part, including its kind order. It does not reverse tuple
-length order or the order of neighboring parts. Keys in one ordered table must
-share the direction chosen for each tuple position; mixing schemas is a caller
-error. The encoder can read a mixed-direction tuple without knowing its schema.
-Equality and order tests compare tuples under the same direction schema.
+length order or the order of neighboring parts. To obtain the order of a
+particular tuple schema, callers choose each position's direction consistently.
+The codec accepts and reads any per-part directions without knowing or
+enforcing a table schema. Semantic ordering tests compare tuples under one
+direction schema; round-trip tests also cover every mixed-direction form.
 
 ## Tuples and scan bounds
 
@@ -216,74 +235,86 @@ first-build work.
 
 The only production consumer is
 [gyldan-engine](../../gyldan-engine/dev-docs/REQUIREMENTS.md). Its adapter owns
-semantic model-to-primitive mapping, not byte construction. The first slot
-table uses `(instance number, property number, semantic key-kind, payload)`
-through ordinary writer calls. The engine owns those number assignments and
-the discriminator, which follows core's key order: none, position, arbitrary
-integer, text, boolean, real. Its payload uses the corresponding primitive
-part; none has a no-value marker, and position and arbitrary integer both use
-the integer primitive. The explicit discriminator keeps position 1 distinct
-from integer 1 despite their identical primitive integer payload. It is an
-engine-owned derived-format tag, not a core record tag or an encoder kind tag.
+model-to-primitive conversion and the surrounding tuple schema. This component
+requires no engine type or particular slot-table layout. The key-bearing part
+has this required mapping:
 
-[gyldan-bigint](../../gyldan-bigint/dev-docs/REQUIREMENTS.md) exports
-least-significant-first magnitudes. The engine explicitly reverses that view
-into most-significant-first input here and translates its two-state sign into
-negative/zero/positive. This conversion is neither a new encoder dependency
-nor permission to change the bigint boundary format. Integer keys normalize
-across small and big integer routes; floats and booleans remain separate.
-
-The eight primitive parts cover model value payloads, including UUID references,
-but a model value can also carry a distinction that is not an encoder primitive
-kind. The proposed complete *model-value tuple* convention is:
-
-| Model value | Parts supplied by the engine |
+| Database key | Primitive part |
 | --- | --- |
-| Missing value | No-value part, only where the engine schema permits absence |
-| Text, boolean, number-integer, number-float, bigint | Fixed-width semantic-kind tag, then the corresponding primitive payload part |
-| Explicit null | Its semantic-kind tag, then explicit-null part |
-| Present reference | Reference semantic-kind tag, boolean true, UUID part |
-| Null reference | Reference semantic-kind tag, boolean false |
+| No key, for an unkeyed value | No value |
+| Boolean | Boolean |
+| Position or integer of any size | Integer |
+| Float | Float |
+| Text | Text |
 
-The engine/core own the semantic-kind tags and any ordering among model-value
-categories. Encoder kind tags remain private to this component. This adapter
-preserves a null reference separately from explicit null and from a reference
-to an all-zero UUID; it also preserves bigint versus number-integer value kinds
-if the model distinguishes them. No nil-UUID reservation is assumed. All parts
-are written and read by the encoder, including discriminator words, so clients
-still do not concatenate or split bytes by hand. The vector schema must test
-this adapter even before query indexes exist. Such vectors belong to the
-engine integration suite; primitive codec vectors stay model-independent here.
+A position and the same integer produce identical key parts, including across
+64-bit and arbitrary-magnitude routes. An adapter must not add a discriminator
+that separates those two representations. The integer 1, float 1.0, boolean
+true and text `1` remain four different keys. Their ascending order, with no
+key first, is no key, boolean, integer, float, text. The engine owns any
+surrounding owner/property parts and proves that its complete slot encoding
+preserves this key order within one property.
 
-This convention is a cross-repository design proposal, not an assertion that a
-ninth primitive kind is already specified or that query indexes are now in
-scope. KEY-23 is met by providing all primitive payloads and a complete tuple
-composition route without loss of model distinctions. Core's value contract
-distinguishes number-integer, number-float and bigint variants. The engine must
-fix its semantic tags and run the adapter checks before implementing a consuming
-tree. This does not
-block implementation of primitive encoding.
+The integer boundary directly accepts the least-significant-first magnitude
+and two-state sign semantics exported by
+[gyldan-bigint](../../gyldan-bigint/dev-docs/REQUIREMENTS.md). An engine adapter
+converts the library-local sign type by meaning and supplies the borrowed bytes
+unchanged. It never reorders the magnitude or constructs an encoded zero sign.
+This agreement does not add a bigint dependency to the encoder.
+
+For model values, the primitive repertoire covers text, booleans, integers,
+floats, explicit null and a present reference's UUID. The fixed-width number
+also permits a future index to use a dense owner number. KEY-23 is read with
+its explicit exceptions: NaN has no key (KEY-14 and KEY-42), and the part for a
+reference without a target is deferred (KEY-27). This library is not the
+lossless model-value or journal serializer: it canonicalizes float zero and
+integer inputs as required, and does not preserve a model's integer storage
+variant as a separate key kind.
+
+Selecting the owner part of an index and the null-reference part together
+remains deferred. No semantic discriminator scheme, nil-UUID reservation or
+null-reference tuple convention is required for the first build. The engine
+owns its adapter tests; this repository owns model-independent primitive
+vectors. An integration fixture passes bigint bytes unchanged and checks the
+key mapping above. This is consumer verification, not permission to change
+engine implementation as part of this member's implementation.
 
 ## Fault model and resource behavior
 
-`MalformedKey` carries a local `KeyFault` and typed byte position. Required
-reasons are `unknown_kind`, `cut_short`, `not_canonical`, and `bad_escape`.
-Invalid boolean values, invalid integer signs/length forms/leading zeros,
-encoded NaNs and alternate zero forms are noncanonical. Unknown direction/tag
-bytes, including the bound sentinel when read as a key, are unknown kinds.
+`MalformedKey` carries a local `KeyFault`; a typed byte position is a proposed
+additional diagnostic. The required reading reasons remain distinct:
 
-Writer-side `InvalidKeyValue` carries named input reasons such as `nan` and
-`inconsistent_magnitude_sign`. Checked length overflow has its own named reason;
-allocation exhaustion may remain the standard allocation exception. None of
-these errors imports a database error class. The engine translates errors at
-its own public boundary when necessary; programmer-created malformed derived
-keys are not treated as absent database values.
+| Reason | Refused representation |
+| --- | --- |
+| `unknown_kind` | A tag outside both exact direction tag sets, including the bound sentinel when read as a key. |
+| `cut_short` | No bytes for a requested part; an incomplete payload, length or escape; any claimed magnitude length greater than the remaining bytes. |
+| `invalid_value` | A boolean other than false/true; an integer sign outside the three encoded states; a nonzero integer with length zero; encoded NaN. |
+| `not_canonical` | A leading zero in encoded magnitude; a complete long-form length from 1 through 254; encoded negative zero. |
+| `bad_escape` | A complete text escape other than `00 FF` or the terminator `00 00`. |
 
-Reader construction stores a bounded view; `next` parses only the next part.
-Full validation consumes until `at_end` and rejects any trailing malformed
-bytes. Never trust a claimed integer length for allocation before verifying it
-against remaining input and checked capacity arithmetic. Public results own
-variable-length payloads, so decoding may allocate; byte comparison does not.
+The same classifications apply after uncomplementing a descending part. Reader
+construction stores a bounded view; `next` parses only the next part and
+returns its kind, direction and owned value. Calling `next` at end is
+`cut_short`; `at_end` itself is a nonthrowing observation. Full validation reads
+until `at_end` and rejects any trailing malformed bytes.
+
+Decode an advertised integer length without narrowing or adding it to a
+cursor. Compare it against the remaining byte count first. If it exceeds that
+count, return `cut_short` even when near the largest 64-bit length, before
+allocation or a native-size conversion. After this extent check, validate the
+length form and magnitude, then allocate the owned result. This ordering
+fulfills KEY-41 independently of host word size. Public variable-length
+results may allocate on successful decoding; byte comparison never does.
+
+Writing NaN raises this repository's own writing error with the separate named
+reason `not_a_number` (the proposed names are `ValueHasNoKey` and `ValueFault`).
+It must not become a reading fault or modify the preceding tuple. Padded and
+signed-zero magnitudes are valid writer inputs and normalize rather than fail.
+Allocation exhaustion may use the standard allocation exception; checked
+capacity failure is a separate resource failure, never `cut_short` or a claim
+that a valid value has no key. Exact resource-error spelling is a local design
+choice. No error imports a database error class. The engine translates codec
+errors at its public boundary where needed.
 
 Encoding/decoding costs are linear in produced/consumed bytes. Text escaping
 uses at most twice the input byte count plus tag and terminator. Integer work
@@ -308,15 +339,17 @@ Proposed header-only modules separate concepts rather than implementation size:
 
 1. Fix independent golden vectors and the primitive semantic comparator first.
    Document kind tags and canonical rules beside those vectors.
-2. Implement local types, checked byte arithmetic and integer encoding/decoding;
-   exercise signed minima and the short/extended-length boundary.
+2. Implement traits, local semantic types, checked byte arithmetic and integer
+   encoding/decoding. Exercise both signs with padded/zero inputs, signed
+   minima, optional 64-bit results and the short/extended-length boundary.
 3. Add floats, text, booleans, null/absence, UUID and fixed-width numbers; enforce
    canonical rejection before exposing a completed key.
 4. Compose tuples, descending parts and reader ownership, then the range builder.
 5. Run randomized ordering/round-trip/corruption tests and allocation-failure
    tests. Verify compare has no allocations.
-6. Have the engine consume the public API in its slot-key/value adapter tests;
-   compare adapter outputs across integer routes and verify all model distinctions.
+6. Publish the primitive contract and vectors for engine-owned adapter tests.
+   Verify unchanged bigint byte input, unified position/integer keys and the
+   distinct boolean/float/text kinds without selecting deferred index forms.
 
 No platform-selected sources are needed. Apply the workspace syntax-aware
 source check to every new source/header, including uncompiled test fixtures:
@@ -325,61 +358,81 @@ make acceptance depend only on building the host target.
 
 ## Acceptance tests and requirement coverage
 
+The member owns and runs its GoogleTest conformance suite. Use an isolated
+standard-only traits binding and a bounded/failing allocation binding; neither
+loads the engine, a database nor a bigint library. Run the same vectors on
+macOS, Linux and Windows. The engine owner separately runs the consumer adapter
+fixture when integrating the public API.
+
 Keep vectors as portable data with explicit kind/direction, signed decimal
-integer text or magnitude hex, text bytes in hex, and expected encoded hex.
+integer text or explicitly least-significant-first magnitude hex, text bytes
+in hex, and expected encoded hex.
 Floating edge vectors use exact bit patterns so decimal parsers cannot hide
 rounding. The fixture loader is test-only; production headers need no parser.
 
-Initial ascending examples are: none `10`; false `11 00`; true `11 01`;
-zero integer `12 01`; integer one `12 02 01 01`; integer minus one
-`12 00 FE FE`; integer 256 `12 02 02 01 00`; empty text `14 00 00`;
-text `A`, zero byte, `B` is `14 41 00 FF 42 00 00`; explicit null `15`.
-Descending true is `EE FE`, descending false `EE FF`. These are specified
+Initial ascending examples are: none `10`; false `20 00`; true `20 01`;
+zero integer `30 01`; integer one `30 02 01 01`; integer minus one
+`30 00 FE FE`; integer 256 `30 02 02 01 00`; empty text `50 00 00`;
+text `A`, zero byte, `B` is `50 41 00 FF 42 00 00`; explicit null `60`.
+Descending true is `DF FE`, descending false `DF FF`. These are specified
 acceptance vectors; implementation tests must verify them.
 
 | Requirements | Design location and decisive check |
 | --- | --- |
 | KEY-1 | Boundary/contracts: compile a consumer with only standard headers plus this library; production dependency scan excludes every other Gyldan component; local faults are exercised. |
-| KEY-2, KEY-13 | Integers/adapter: int64 and sign+magnitude routes produce identical bytes across the signed range, padded magnitudes normalize, and engine reverses bigint magnitude order explicitly. |
+| KEY-2, KEY-13 | Integers/adapter: int64 and two-sign least-significant-first magnitude routes produce identical bytes across the signed range; asymmetric byte patterns pass to the encoder unchanged and return in the same byte order. |
 | KEY-3 | Scalar format: repository-owned portable golden vectors and an independent part comparator that calls neither the production encoder nor database comparators. |
 | KEY-10 | Tuples: unsigned-byte comparison, high-bit bytes, equal prefixes and shorter tuple first. |
 | KEY-11, KEY-12 | Scalar format: randomized pairwise semantic order equals encoded order within one direction schema; equality has one representation; all kind boundaries are checked. |
 | KEY-14 | Floats: both zeros give one encoding, reader rejects alternate zero, every NaN category is refused, finite extrema/subnormals/infinities order correctly. |
 | KEY-15 | Text: arbitrary byte strings, zero escaping, high bytes and byte prefixes order independently of locale. |
+| KEY-16 | Integers: padded most-significant ends normalize; empty and all-zero magnitudes with either sign encode as the one zero key. |
 | KEY-20, KEY-21 | Tuples: arbitrary-length mixed-kind round trips; reader resumes at exactly the next part; empty tuple and adjacent variable-length parts work. |
-| KEY-22 | Scalar format: a round-trip and malformed-length case for each of the eight kinds, including exact UUID/u64 widths. |
-| KEY-23 | Engine adapter: every core value form maps losslessly, including present/null references, explicit null, all-zero UUID target, int/bigint distinctions and absence. |
+| KEY-22 | Scalar format: round-trip all eight kinds; none/null end after their tag, and payload kinds refuse truncation, including exact UUID/u64 widths. |
+| KEY-23 | Engine adapter: each first-build value category has its primitive payload, including present-reference UUID and explicit null; preserve the explicit NaN refusal and KEY-27 deferral. |
 | KEY-24 | Descending: complement reverses each kind and cross-kind comparisons; mixed ascending/descending positions leave neighboring ordering unchanged. |
+| KEY-25 | Contracts/reader: each decoded part reports the exact kind, direction and owned value, including adjacent mixed-direction variable-width parts. |
+| KEY-26 | Integers: canonical two-sign least-significant-first results; zero is non-negative and empty; both signed 64-bit extrema provide the optional scalar, and one beyond each does not. |
+| KEY-27 | Deferred: null-reference encoding is selected with the index owner part; first-build tests and adapters must not reserve a UUID or assert an unselected representation. |
+| KEY-28 | Engine adapter: no key, integer 1, float 1.0, true and text `1` yield five distinct parts in kind order; position 1 and every integer representation of 1 yield the same part. |
 | KEY-30 | Tuple/index seam: repeated indexed values with distinct UUID or number suffixes remain distinct adjacent keys, using writer APIs only. |
 | KEY-31 | Bounds: randomized complete prefixes contain every matching extension and no nonmatching key, including descending next parts and the empty prefix. |
 | KEY-32 | Bounds: every inclusive/exclusive endpoint combination, unbounded ends, equal/inverted ranges, descending endpoints and arbitrary trailing suffixes. |
-| KEY-40 | Fault model: every named fault, truncated fixed fields/escape/extended length, noncanonical integers/zeros/NaNs, illegal boolean values, unknown tags, and bound bytes misused as a key. |
+| KEY-40 | Fault model: test every listed refusal with its exact reason in both directions, including `next` at end and the distinction between invalid NaN and noncanonical negative zero. |
+| KEY-41 | Fault model: length values near the largest 64-bit value and every extent beyond the remaining input return `cut_short`, without overflow or any allocation. |
+| KEY-42 | Fault model: writing each NaN category returns the separate writing reason `not_a_number` and leaves prior tuple bytes unchanged. |
 
 Integer boundaries include 0, ±1, signed 64-bit extrema and magnitude lengths
-1, 2, 253, 254, 255 and 256. Test an advertised huge length with a short buffer
-to prove bounded refusal without allocating the advertised size. Use generated
+1, 2, 253, 254, 255 and 256; test nonzero values just beyond each signed
+64-bit bound. Test an advertised huge length with a short buffer to prove
+bounded refusal without allocating the advertised size. Use generated
 tuples for independent lexicographic comparison, and mutate valid encodings to
 exercise the decoder; successful decode must re-encode to exactly the input.
 Allocation failures at each append step must retain the preceding tuple.
 
 Completion means all first-build KEY requirements have executable tests,
-golden vectors are stable and independently explained, the engine adapter
-handshake is recorded, and the production include graph remains standard-only.
-No performance benchmark result is required or claimed by this design pass.
+golden vectors are stable and independently explained, the primitive contract
+is ready for the engine adapter fixture, and the production include graph
+remains standard-only. Record consumer integration verification separately
+until the engine owner has run it; local completion does not authorize changes
+to that repository. No performance benchmark result is required or claimed by this design pass.
 
 ## Deferrals and remaining decisions
-
-The [shared design rationale](../../dev-docs/DESIGN_RATIONALE.md) explains the
-dependency and independent-test policies. The tuple, adapter and acceptance
-sections above define their complete application to this encoder.
 
 First-build choices already fixed in the requirements remain fixed: integer
 and float are separate kinds; kind order is the displayed table; both UUID and
 fixed-width instance suffixes are supported without selecting one for indexes.
-Revisiting mixed numeric ordering, null placement, or index-instance naming is
-deferred until index work. Tuple/bounds support is not deferred.
+Revisiting mixed numeric index ordering, null placement, index-owner naming
+and the null-reference part (KEY-27) is deferred until index work. Any future
+index representation must retain the externally required key listing order and
+integer/float key distinction. Tuple reading and bounds are first-build work.
 
-Remaining implementation handshakes are exact local wrapper/API spellings and
-the engine-owned model-value discriminator assignment. Required behavior is
-specified above. No external dependency change is proposed, and no confirmed
-defect outside this member blocks the primitive encoder design.
+The broad value-coverage wording of KEY-23 is interpreted subject to the
+explicit NaN exclusion and null-reference deferral. This leaves no unresolved
+first-build requirement contradiction and does not permit lossless model
+serialization to be claimed for derived keys.
+
+Remaining local choices are exact traits, wrapper and resource-error API
+spellings. Engine integration verifies the required conversion semantics; it
+does not choose the primitive format. No external dependency change is
+proposed, and no confirmed defect outside this member blocks the encoder.
