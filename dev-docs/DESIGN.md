@@ -198,7 +198,8 @@ KEY-17 through KEY-19 are first-build functionality. Preserve the simple raw
 byte comparator; add a detailed comparison directly over canonical tuple bytes.
 Both return the same unsigned lexicographic ordering. Detailed comparison adds
 the evidence a caller needs to choose its next seek; it does not evaluate a
-conjunction of field predicates or implement a zigzag search.
+conjunction of field predicates or implement a zigzag search; gyldan-query
+does both.
 
 The baseline walks kind-specific structure while comparing bytes and tracking
 the current part position. Integer magnitude lengths determine their boundaries;

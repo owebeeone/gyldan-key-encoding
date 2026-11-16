@@ -24,8 +24,8 @@ header is compiled independently, and two translation units verify linkage.
 | Pi ARM64 Linux | GCC 14.2.0 | Pass | Pass |
 | WSL x86-64 Linux | GCC 14.3.0 | Pass | Pass |
 | WSL x86-64 Linux | Clang 18.1.8 | Pass | Pass |
-| Dabeest x86-64 Windows | MSVC 19.44.35228.0 | Pass | Pass |
-| Magenta x86-64 Windows | MSVC 19.33.31630.0 | Pass | Pass |
+| Windows 11 x86-64 | MSVC 19.44.35228.0 | Pass | Pass |
+| Windows 10 x86-64 | MSVC 19.33.31630.0 | Pass | Pass |
 | Mac ARM64 | AppleClang 21.0.0.21000099 | Pass | Pass |
 | Mac x86-64 target, through Rosetta | AppleClang 21.0.0.21000099 | Pass | Pass |
 

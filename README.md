@@ -4,7 +4,8 @@ Header-only C++23 ordered tuple encoding. Production headers depend only on the
 C++ standard library. Keys are compared as unsigned bytes, with a shorter
 matching tuple prefix first. The library also decodes tuples, reports the first
 differing part, and constructs prefix and inclusive/exclusive range bounds.
-It does not choose indexes or execute searches.
+It does not choose indexes or execute searches; [gyldan-query](../gyldan-query/README.md)
+does.
 
 ## Build and test
 
@@ -31,7 +32,7 @@ generator. A `sanitize` preset enables ASan/UBSan on compatible non-Windows host
 Run the configured development matrix from this repository with:
 
 ```sh
-gyldan-gci --platforms rpi,win-x86,win-x86-magenta,macos-arm,macos-x86,wsl-gcc,wsl-clang --parallel
+gyldan-gci --platforms rpi,win11-x64-ntfs,win10-x64-ntfs,macos-arm,macos-x86,wsl-gcc,wsl-clang --parallel
 ```
 
 Each host/compiler is specified in the controller's private `~/.gci/config.yml`.

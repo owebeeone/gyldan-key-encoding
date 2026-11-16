@@ -78,7 +78,8 @@ to the journal, so the encoding can change whenever the trees are rebuilt.
   supplied bytes and lifetime. Matching parts and mismatch locations work for
   every kind and direction, empty tuples, equal keys and tuple-prefix endings.
   The information supports a caller's seek/skip or zigzag search; choosing or
-  executing that search is not this repository's responsibility.
+  executing that search is not this repository's responsibility, but
+  [gyldan-query](../../gyldan-query/dev-docs/REQUIREMENTS.md)'s (QRY-23).
 
 ### Parts and tuples
 
