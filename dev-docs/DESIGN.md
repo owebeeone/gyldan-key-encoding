@@ -3,7 +3,9 @@
 Status: 16 November 2026. Implementation design for the first build. Requirement
 semantics and byte forms come from [REQUIREMENTS.md](REQUIREMENTS.md); API
 names, local wrapper types and module layout below are design proposals. No
-code or runtime validation is claimed by this document.
+code or runtime validation is claimed by this design document. The implemented
+API is documented in [README.md](../README.md); actual build/test evidence is
+recorded in [VALIDATION.md](VALIDATION.md).
 
 ## Purpose and boundary
 
@@ -48,6 +50,9 @@ The proposed public vocabulary is deliberately local to this library:
 | `UuidBytes` | Exactly 16 uninterpreted bytes, with no dependency on the database UUID class. |
 | `ByteCount`, `BytePosition` | Local named quantities for checked length arithmetic, reader position and diagnostic position. |
 | `KeyRange`, `ScanBoundary` | An owned half-open byte interval, or a named empty range. Bounds are not keys and need not decode as tuples. |
+| `PartPosition`, `PartCount`, `PartRegion` | Library-local semantic part positions/counts and a half-open byte region within one key. |
+| `IndexedKey` / `IndexedKeyView` (optional) | Immutable owning key bytes plus per-part end offsets / a borrowed view of the same bytes and matching offsets; an optimization, not a comparator prerequisite. |
+| `KeyComparison` | Whole-key ordering and the stopping part position, with matching leading-part count and an explicit equality, part-difference or left/right tuple-end outcome. Equality has no differing part; byte offsets/regions are optional diagnostics. |
 
 The raw integer signatures in the requirements are marked proposed. The design
 uses local semantic wrappers to respect the stated
@@ -63,7 +68,9 @@ local implementation choices.
 Writer inputs are checked before their new part becomes visible. A rejected
 value or allocation failure leaves the writer's preceding tuple unchanged.
 Implement this by encoding into an append checkpoint or temporary part and
-committing the new length only after success. Reader failure leaves its cursor
+committing the new length only after success. If boundary metadata is retained,
+commit its entry atomically with the bytes; allocation failure must preserve both.
+Reader failure leaves its cursor
 at the failing part's start. `compare` compares already supplied byte sequences
 without decoding, allocation or exceptions; validation is a separate operation.
 
@@ -184,6 +191,77 @@ particular tuple schema, callers choose each position's direction consistently.
 The codec accepts and reads any per-part directions without knowing or
 enforcing a table schema. Semantic ordering tests compare tuples under one
 direction schema; round-trip tests also cover every mixed-direction form.
+
+## Detailed comparison and field boundaries
+
+KEY-17 through KEY-19 are first-build functionality. Preserve the simple raw
+byte comparator; add a detailed comparison directly over canonical tuple bytes.
+Both return the same unsigned lexicographic ordering. Detailed comparison adds
+the evidence a caller needs to choose its next seek; it does not evaluate a
+conjunction of field predicates or implement a zigzag search.
+
+The baseline walks kind-specific structure while comparing bytes and tracking
+the current part position. Integer magnitude lengths determine their boundaries;
+text uses its escaped terminator; fixed-size kinds have known payload extents.
+Descending tags and payloads are interpreted through the appropriate inversion.
+There is no universal delimiter: two zero bytes in an integer or UUID are data,
+not a text terminator. Text compares lexically, without a leading length;
+integer lengths are part of numeric ordering. Compare encoded bytes so both
+formats preserve their specified ordering. No strings or big integers need be
+constructed, and no boundary array is required.
+
+An optional optimization keeps an exclusive end offset for each part, outside the ordered key bytes.
+Part starts are zero or the preceding end offset. One entry per part suffices
+to map a differing byte to its containing part and to report the complete byte
+region in each key. The writer records each boundary after committing the
+complete part. A library operation also validates existing bytes and constructs
+equivalent offsets by reading their structural boundaries. That operation
+checks canonicality without constructing model values or adding a Gyldan
+dependency; variable-size metadata allocation is permitted there.
+
+If implemented, `IndexedKey` owns bytes and metadata together and exposes neither for unchecked
+mutation. A borrowed `IndexedKeyView` must expire when its owner is mutated or
+destroyed. External bytes require a stable lifetime and validated matching
+metadata; do not accept an arbitrary caller-supplied offset array as trusted.
+No offsets are embedded in the ordered bytes, so a tree may still store and
+compare the canonical byte form alone. Reconstruction is available when a tree
+stores no boundary metadata alongside it; direct comparison is also available.
+Scan sentinels are not canonical tuple keys and use raw byte comparison rather
+than the field-aware operation. Validate external bytes before treating them as
+canonical keys; a comparator stopping early cannot validate an unvisited suffix.
+
+For a byte difference, locate the earliest unequal byte and obtain its unsigned
+ordering. Standard `memcmp` supplies only the sign, so a custom first-mismatch
+routine (or a standard algorithm that returns iterators) must also locate the
+byte. Track its part position through the structural walk, or map it through
+optional boundary indexes. All complete preceding parts matched. The core
+result is ordering plus that part position and an explicit result case; the
+matching count also identifies the last fully matched part if any. Byte offset
+and per-key part regions are optional diagnostics. Obtaining a full differing
+region may require walking the remainder of that part after the first mismatch.
+Do not mistake equal leading bytes inside a differing part for an
+additional matched part. Canonical encodings make complete equal parts have
+identical bytes, so their leading boundaries agree even if the differing
+parts' lengths do not. Comparing with a descending part reports encoded order;
+the direction schema and predicates remain the search caller's concern.
+
+If all shared bytes match, equal lengths give the named equality outcome and
+all parts matched. Otherwise valid prefix-free part encodings imply that the
+shorter canonical tuple ended at a complete part boundary. Report left-ended
+or right-ended and the number of matching parts. The longer key has a next
+part region; the shorter key has no such region and there is no unequal byte
+pair. An empty tuple follows the same rule, with zero matched parts and no last
+matched part. No end condition is encoded as a magic byte/part position.
+
+Detailed comparison allocates nothing and constructs no decoded values; parsing
+tags, lengths and escapes to track field position is permitted. The first
+implementation walks complete part structures in order, comparing their encoded
+spans, and returns on the first differing part. It can therefore inspect the
+remainder of that part beyond its earliest unequal byte. Optional boundary
+metadata or a fused early-mismatch walk can optimize this later without changing
+the required result. Neither is a first-build completion gate.
+Exact API names remain proposed; typed result cases and local semantic
+positions are required rather than a bare integer plus sentinel values.
 
 ## Tuples and scan bounds
 
@@ -336,6 +414,8 @@ Proposed header-only modules separate concepts rather than implementation size:
 | `reader.h` | Bounded canonical decoding and full validation |
 | `bounds.h` | Prefix and inclusive/exclusive range conversion |
 | `compare.h` | Unsigned byte comparison and prefix-length behavior |
+| `compare.h` (detailed operation) | Kind-aware comparison returning ordering and stopping part position directly from canonical bytes |
+| `indexed_key.h` (optional) | Owned/borrowed key-plus-boundary forms and validated reconstruction to accelerate repeated comparisons |
 
 1. Fix independent golden vectors and the primitive semantic comparator first.
    Document kind tags and canonical rules beside those vectors.
@@ -345,6 +425,8 @@ Proposed header-only modules separate concepts rather than implementation size:
 3. Add floats, text, booleans, null/absence, UUID and fixed-width numbers; enforce
    canonical rejection before exposing a completed key.
 4. Compose tuples, descending parts and reader ownership, then the range builder.
+   Add direct structural field tracking to detailed comparison. Optional cached
+   boundaries require validated construction and correct ownership/lifetimes.
 5. Run randomized ordering/round-trip/corruption tests and allocation-failure
    tests. Verify compare has no allocations.
 6. Publish the primitive contract and vectors for engine-owned adapter tests.
@@ -387,6 +469,9 @@ acceptance vectors; implementation tests must verify them.
 | KEY-14 | Floats: both zeros give one encoding, reader rejects alternate zero, every NaN category is refused, finite extrema/subnormals/infinities order correctly. |
 | KEY-15 | Text: arbitrary byte strings, zero escaping, high bytes and byte prefixes order independently of locale. |
 | KEY-16 | Integers: padded most-significant ends normalize; empty and all-zero magnitudes with either sign encode as the one zero key. |
+| KEY-17 | Detailed comparison: independently verify ordering and stopping part, matching-part count and equality/tuple-end outcomes; verify byte offsets/regions if exposed. |
+| KEY-18 | Direct comparison works without metadata, follows kind-specific boundaries, and agrees with raw ordering. Optional cached boundaries stay outside ordered bytes and are library-constructed. |
+| KEY-19 | No allocation or decoded value construction; structural parsing is permitted. Test every kind/direction, unequal lengths, empty keys and prefix endings. Any optional metadata remains valid and failed appends preserve it with the bytes. |
 | KEY-20, KEY-21 | Tuples: arbitrary-length mixed-kind round trips; reader resumes at exactly the next part; empty tuple and adjacent variable-length parts work. |
 | KEY-22 | Scalar format: round-trip all eight kinds; none/null end after their tag, and payload kinds refuse truncation, including exact UUID/u64 widths. |
 | KEY-23 | Engine adapter: each first-build value category has its primitive payload, including present-reference UUID and explicit null; preserve the explicit NaN refusal and KEY-27 deferral. |

@@ -1,0 +1,56 @@
+name: C++23
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform.name }} / ${{ matrix.mode }}
+    runs-on: ${{ matrix.platform.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [debug, release]
+        platform:
+          - {name: Linux GCC, os: ubuntu-24.04, cxx: g++-14}
+          - {name: Linux Clang, os: ubuntu-24.04, cxx: clang++-18}
+          - {name: ARM Linux GCC, os: ubuntu-24.04-arm, cxx: g++-14}
+          - {name: Apple Silicon, os: macos-15, cxx: clang++}
+          - {name: Intel Mac, os: macos-15-intel, cxx: clang++}
+          - {name: Windows MSVC, os: windows-2025, cxx: cl}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14 clang-18
+      - name: Configure (POSIX)
+        if: runner.os != 'Windows'
+        env:
+          CXX: ${{ matrix.platform.cxx }}
+        run: cmake --preset ${{ matrix.mode }} -B build/ci
+      - name: Configure (MSVC)
+        if: runner.os == 'Windows'
+        run: cmake --preset ${{ matrix.mode }} -B build/ci -G "Visual Studio 17 2022" -A x64
+      - name: Build, test and install
+        shell: bash
+        run: |
+          config=Debug
+          if [ '${{ matrix.mode }}' = release ]; then config=Release; fi
+          cmake --build build/ci --config "$config" --parallel 2
+          ctest --test-dir build/ci -C "$config" --output-on-failure --no-tests=error --parallel 2
+          cmake --install build/ci --config "$config" --prefix build/install
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang-18
+      - name: Configure, build and test
+        env:
+          CXX: clang++-18
+        run: |
+          cmake --preset sanitize -B build/sanitize
+          cmake --build build/sanitize --parallel 2
+          ctest --test-dir build/sanitize -C Debug --output-on-failure --no-tests=error --parallel 2

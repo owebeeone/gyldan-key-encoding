@@ -54,6 +54,32 @@ to the journal, so the encoding can change whenever the trees are rebuilt.
   significant end. A magnitude that is empty or all zero is zero, whatever
   the sign.
 
+- **KEY-17.** Detailed comparison returns the same less/equal/greater ordering
+  as KEY-10 and the position of the tuple part that caused comparison to stop.
+  It reports how many complete leading parts match, identifying the last fully
+  matched part when one exists. Equality and either key ending at a matching
+  tuple prefix are explicit outcomes; equality has no differing part, while a
+  prefix ending identifies the next part present only in the longer key. No
+  absent position is represented by an ordinary position with a magic value.
+  Byte mismatch offsets and per-key part regions may be additional diagnostics.
+- **KEY-18.** Detailed comparison works directly from canonical tuple bytes,
+  without requiring separately stored boundary metadata. The library determines
+  part boundaries from each kind's format: integer lengths, fixed-size payloads
+  or escaped text terminators, including descending forms. Callers do not parse
+  those boundaries themselves. A boundary index may optionally accelerate
+  repeated comparisons; if supplied it has one entry per part, remains outside
+  ordered bytes, and is constructed/validated by the library. It must not be a
+  prerequisite for using the detailed comparator or change the key's byte form.
+- **KEY-19.** Detailed comparison performs no allocations or construction of
+  decoded values. Reading tags, lengths and escapes to track the current part
+  is permitted. Untrusted bytes require library validation under KEY-40 and
+  KEY-41 before being treated as canonical keys; comparison is not a promise of
+  validating an unvisited suffix. Any optional boundary metadata must match the
+  supplied bytes and lifetime. Matching parts and mismatch locations work for
+  every kind and direction, empty tuples, equal keys and tuple-prefix endings.
+  The information supports a caller's seek/skip or zigzag search; choosing or
+  executing that search is not this repository's responsibility.
+
 ### Parts and tuples
 
 - **KEY-20.** An encoded key is a sequence of parts. Every part ends where
@@ -183,6 +209,10 @@ std::vector<std::uint8_t> end_of_prefix(std::span<const std::uint8_t> leading);
 
 std::strong_ordering compare(std::span<const std::uint8_t>, std::span<const std::uint8_t>) noexcept;
 
+// KEY-17 through KEY-19 additionally require detailed comparison with the
+// stopping part position. Exact API spellings remain proposed in DESIGN.md; byte and part
+// positions use library-local semantic types under the C++ coding standards.
+
 enum class PartKind { none, boolean, integer, real, text, null, uuid, number };
 
 struct IntegerPart {                    // KEY-26
@@ -251,10 +281,25 @@ public:
 - A length close to the largest 64-bit number refused as cut short, with no
   memory taken (KEY-41).
 - Writing NaN refused with its own reason (KEY-42).
+- Detailed comparison: independently verify the ordering, count of complete
+  matching parts and first differing part, plus byte offsets/regions if exposed. Cover every
+  mismatch location, unequal field lengths, escaped text, integer-length
+  boundaries, mixed directions, identical keys, empty tuples and either key
+  ending at a complete matching prefix. Distinguish no matched part from a
+  matched first part; a missing part has no byte region in the shorter key.
+- Direct field-aware comparison requires no boundary index and agrees with raw
+  byte ordering. Track field boundaries by kind rather than scanning globally
+  for a delimiter; integer/fixed-width payloads may contain text terminator bytes.
+- If boundary metadata is implemented, writer-produced/reconstructed indexes agree;
+  one entry per part, including zero for an empty tuple. Index metadata does
+  not participate in key ordering. Malformed input is refused while building
+- Failed writer appends leave both the preceding tuple and any boundary index
+  unchanged; ownership/mutation rules cannot leave an exposed index stale.
 
 ## Out of scope
 
 - Deciding what an index contains, or when it is used.
+- Choosing or executing query searches, including zigzag/seek-and-skip loops.
 - The tree the keys are held in:
   [gyldan-bplus-tree](../../gyldan-bplus-tree/dev-docs/REQUIREMENTS.md).
 
