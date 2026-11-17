@@ -9,27 +9,45 @@ enum class KeyFault { unknown_kind, cut_short, invalid_value, not_canonical, bad
 enum class ValueFault { not_a_number };
 
 class MalformedKey : public std::runtime_error {
-public:
+  public:
     explicit MalformedKey(KeyFault reason) : std::runtime_error(message(reason)), reason_(reason) {}
-    KeyFault fault() const noexcept { return reason_; }
-private:
-    static const char* message(KeyFault reason) noexcept {
+
+    KeyFault fault() const noexcept {
+        return reason_;
+    }
+
+  private:
+    static const char *message(KeyFault reason) noexcept {
         switch (reason) {
-        case KeyFault::unknown_kind: { return "unknown key part kind"; }
-        case KeyFault::cut_short: { return "key part is cut short"; }
-        case KeyFault::invalid_value: { return "invalid key part value"; }
-        case KeyFault::not_canonical: { return "key part is not canonical"; }
-        case KeyFault::bad_escape: { return "invalid text escape"; }
+        case KeyFault::unknown_kind: {
+            return "unknown key part kind";
+        }
+        case KeyFault::cut_short: {
+            return "key part is cut short";
+        }
+        case KeyFault::invalid_value: {
+            return "invalid key part value";
+        }
+        case KeyFault::not_canonical: {
+            return "key part is not canonical";
+        }
+        case KeyFault::bad_escape: {
+            return "invalid text escape";
+        }
         }
         return "malformed key";
     }
+
     KeyFault reason_;
 };
 
 class ValueHasNoKey : public std::invalid_argument {
-public:
+  public:
     ValueHasNoKey() : std::invalid_argument("NaN has no key") {}
-    ValueFault fault() const noexcept { return ValueFault::not_a_number; }
+
+    ValueFault fault() const noexcept {
+        return ValueFault::not_a_number;
+    }
 };
 
 } // namespace gyldan::key_encoding

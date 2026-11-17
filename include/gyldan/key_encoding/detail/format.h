@@ -10,7 +10,7 @@ namespace gyldan::key_encoding::detail {
 
 // Private wire vocabulary. Clients use semantic kinds/signs, never wire tags.
 class Format {
-public:
+  public:
     struct Field {
         PartKind kind;
         Direction direction;
@@ -26,34 +26,48 @@ public:
 
     static Byte tag(PartKind kind) noexcept {
         switch (kind) {
-        case PartKind::none: { return none_tag; }
-        case PartKind::boolean: { return boolean_tag; }
-        case PartKind::integer: { return integer_tag; }
-        case PartKind::real: { return real_tag; }
-        case PartKind::text: { return text_tag; }
-        case PartKind::null: { return null_tag; }
-        case PartKind::uuid: { return uuid_tag; }
-        case PartKind::number: { return number_tag; }
+        case PartKind::none: {
+            return none_tag;
+        }
+        case PartKind::boolean: {
+            return boolean_tag;
+        }
+        case PartKind::integer: {
+            return integer_tag;
+        }
+        case PartKind::real: {
+            return real_tag;
+        }
+        case PartKind::text: {
+            return text_tag;
+        }
+        case PartKind::null: {
+            return null_tag;
+        }
+        case PartKind::uuid: {
+            return uuid_tag;
+        }
+        case PartKind::number: {
+            return number_tag;
+        }
         }
         return none_tag;
     }
 
-    template<class Bytes>
-    static void invert(Bytes& bytes) noexcept {
-        for (auto& byte : bytes) {
+    template <class Bytes> static void invert(Bytes &bytes) noexcept {
+        for (auto &byte : bytes) {
             byte ^= invert_mask;
         }
     }
 
-    template<class Bytes>
-    static void word(Bytes& out, std::uint64_t value, Byte mask = 0) {
+    template <class Bytes> static void word(Bytes &out, std::uint64_t value, Byte mask = 0) {
         for (unsigned remaining = word_bytes; remaining != 0; --remaining) {
-            out.push_back(static_cast<Byte>(static_cast<Byte>(value >> ((remaining - 1) * CHAR_BIT)) ^ mask));
+            out.push_back(
+                static_cast<Byte>(static_cast<Byte>(value >> ((remaining - 1) * CHAR_BIT)) ^ mask));
         }
     }
 
-    template<class Bytes>
-    static void integer(Bytes& out, Sign sign, MagnitudeView magnitude) {
+    template <class Bytes> static void integer(Bytes &out, Sign sign, MagnitudeView magnitude) {
         while (!magnitude.empty() && magnitude.back() == 0) {
             magnitude = magnitude.first(magnitude.size() - 1);
         }
@@ -75,8 +89,7 @@ public:
         }
     }
 
-    template<class Bytes>
-    static void real(Bytes& out, double value) {
+    template <class Bytes> static void real(Bytes &out, double value) {
         if (std::isnan(value)) {
             throw ValueHasNoKey();
         }
@@ -97,12 +110,14 @@ public:
                 throw MalformedKey(KeyFault::unknown_kind);
             }
         }
-        Field field{kind(kind_tag), mask == 0 ? Direction::ascending : Direction::descending,
-                    start, cursor, cursor};
+        Field field{kind(kind_tag), mask == 0 ? Direction::ascending : Direction::descending, start,
+                    cursor, cursor};
         field.mask = mask;
         switch (field.kind) {
         case PartKind::none:
-        case PartKind::null: { break; }
+        case PartKind::null: {
+            break;
+        }
         case PartKind::boolean: {
             const auto value = get(bytes, cursor, mask);
             if (value > 1) {
@@ -175,18 +190,23 @@ public:
             cursor += uuid_bytes;
             break;
         }
-        case PartKind::number: { field.word = read_word(bytes, cursor, mask); break; }
+        case PartKind::number: {
+            field.word = read_word(bytes, cursor, mask);
+            break;
+        }
         }
         field.end = cursor;
         return field;
     }
 
-    template<class Bytes>
-    static void append_sentinel(Bytes& bytes) { bytes.push_back(invert_mask); }
+    template <class Bytes> static void append_sentinel(Bytes &bytes) {
+        bytes.push_back(invert_mask);
+    }
 
-private:
+  private:
     static_assert(CHAR_BIT == 8 && sizeof(double) == 8 && std::numeric_limits<double>::is_iec559 &&
-                  std::numeric_limits<double>::digits == 53 && sizeof(std::size_t) <= sizeof(std::uint64_t));
+                  std::numeric_limits<double>::digits == 53 &&
+                  sizeof(std::size_t) <= sizeof(std::uint64_t));
     static constexpr Byte none_tag = 0x10, boolean_tag = 0x20, integer_tag = 0x30, real_tag = 0x40;
     static constexpr Byte text_tag = 0x50, null_tag = 0x60, uuid_tag = 0x70, number_tag = 0x80;
     static constexpr Byte negative_sign = 0, zero_sign = 1, positive_sign = 2;
@@ -197,32 +217,53 @@ private:
     static constexpr std::uint64_t real_fraction = 0x000fffffffffffffULL;
 
     static bool known(Byte value) noexcept {
-        return value == none_tag || value == boolean_tag || value == integer_tag || value == real_tag ||
-               value == text_tag || value == null_tag || value == uuid_tag || value == number_tag;
+        return value == none_tag || value == boolean_tag || value == integer_tag ||
+               value == real_tag || value == text_tag || value == null_tag || value == uuid_tag ||
+               value == number_tag;
     }
+
     static PartKind kind(Byte value) noexcept {
         switch (value) {
-        case none_tag: { return PartKind::none; }
-        case boolean_tag: { return PartKind::boolean; }
-        case integer_tag: { return PartKind::integer; }
-        case real_tag: { return PartKind::real; }
-        case text_tag: { return PartKind::text; }
-        case null_tag: { return PartKind::null; }
-        case uuid_tag: { return PartKind::uuid; }
-        case number_tag: { return PartKind::number; }
+        case none_tag: {
+            return PartKind::none;
+        }
+        case boolean_tag: {
+            return PartKind::boolean;
+        }
+        case integer_tag: {
+            return PartKind::integer;
+        }
+        case real_tag: {
+            return PartKind::real;
+        }
+        case text_tag: {
+            return PartKind::text;
+        }
+        case null_tag: {
+            return PartKind::null;
+        }
+        case uuid_tag: {
+            return PartKind::uuid;
+        }
+        case number_tag: {
+            return PartKind::number;
+        }
         }
         return PartKind::none;
     }
+
     static void extent(KeyView bytes, std::size_t cursor, std::uint64_t count) {
         if (cursor > bytes.size() || count > bytes.size() - cursor) {
             throw MalformedKey(KeyFault::cut_short);
         }
     }
-    static Byte get(KeyView bytes, std::size_t& cursor, Byte mask) {
+
+    static Byte get(KeyView bytes, std::size_t &cursor, Byte mask) {
         extent(bytes, cursor, 1);
         return static_cast<Byte>(bytes[cursor++] ^ mask);
     }
-    static std::uint64_t read_word(KeyView bytes, std::size_t& cursor, Byte mask) {
+
+    static std::uint64_t read_word(KeyView bytes, std::size_t &cursor, Byte mask) {
         extent(bytes, cursor, word_bytes);
         std::uint64_t value = 0;
         for (unsigned i = 0; i < word_bytes; ++i) {

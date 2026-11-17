@@ -5,38 +5,64 @@
 namespace {
 thread_local bool observing = false;
 thread_local std::size_t allocations = 0;
-}
+} // namespace
 
 // Required global allocation ABI signatures. Probe scope excludes GTest itself.
-void* operator new(std::size_t size) {
+void *operator new(std::size_t size) {
     if (observing) {
         ++allocations;
     }
-    if (void* result = std::malloc(size == 0 ? 1 : size)) {
+    if (void *result = std::malloc(size == 0 ? 1 : size)) {
         return result;
     }
     throw std::bad_alloc();
 }
-void* operator new[](std::size_t size) { return ::operator new(size); }
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+
+void *operator new[](std::size_t size) {
+    return ::operator new(size);
+}
+
+void *operator new(std::size_t size, const std::nothrow_t &) noexcept {
     try {
         return ::operator new(size);
     } catch (...) {
         return nullptr;
     }
 }
-void* operator new[](std::size_t size, const std::nothrow_t& tag) noexcept { return ::operator new(size, tag); }
-void operator delete(void* pointer) noexcept { std::free(pointer); }
-void operator delete[](void* pointer) noexcept { std::free(pointer); }
-void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
-void operator delete[](void* pointer, std::size_t) noexcept { std::free(pointer); }
-void operator delete(void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
-void operator delete[](void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
+
+void *operator new[](std::size_t size, const std::nothrow_t &tag) noexcept {
+    return ::operator new(size, tag);
+}
+
+void operator delete(void *pointer) noexcept {
+    std::free(pointer);
+}
+
+void operator delete[](void *pointer) noexcept {
+    std::free(pointer);
+}
+
+void operator delete(void *pointer, std::size_t) noexcept {
+    std::free(pointer);
+}
+
+void operator delete[](void *pointer, std::size_t) noexcept {
+    std::free(pointer);
+}
+
+void operator delete(void *pointer, const std::nothrow_t &) noexcept {
+    std::free(pointer);
+}
+
+void operator delete[](void *pointer, const std::nothrow_t &) noexcept {
+    std::free(pointer);
+}
 
 void begin_allocation_probe() noexcept {
     allocations = 0;
     observing = true;
 }
+
 gyldan::key_encoding::ByteCount end_allocation_probe() noexcept {
     observing = false;
     return gyldan::key_encoding::ByteCount::from_native(allocations);

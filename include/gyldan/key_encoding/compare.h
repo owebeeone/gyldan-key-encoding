@@ -20,13 +20,14 @@ inline std::strong_ordering compare(KeyView left, KeyView right) noexcept {
 
 // Inputs must be canonical tuples; validate external bytes once before reuse.
 // Only structural fields are inspected. No decoded strings/magnitudes are constructed.
-template<class Traits = StandardTraits>
+template <class Traits = StandardTraits>
 BasicKeyComparison<Traits> compare_parts(KeyView left, KeyView right) {
     std::size_t a = 0, b = 0, matched = 0;
     while (a != left.size() && b != right.size()) {
         const auto field_a = detail::Format::scan(left, a);
         const auto field_b = detail::Format::scan(right, b);
-        const auto order = compare(left.subspan(a, field_a.end - a), right.subspan(b, field_b.end - b));
+        const auto order =
+            compare(left.subspan(a, field_a.end - a), right.subspan(b, field_b.end - b));
         if (order != 0) {
             return {order, ComparisonStop::different_part, Traits::part_count::from_native(matched),
                     Traits::part_position::from_native(matched)};

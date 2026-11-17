@@ -19,14 +19,21 @@ using MagnitudeView = std::span<const Byte>; // Least significant byte first.
 using UuidBytes = std::array<Byte, 16>;
 
 // Explicit native conversions are confined to these semantic boundary types.
-template<class Tag, class Native>
-class Quantity {
-public:
-    static constexpr Quantity from_native(Native value) noexcept { return Quantity(value); }
-    constexpr Native native() const noexcept { return value_; }
-    friend constexpr auto operator<=>(const Quantity&, const Quantity&) noexcept = default;
-private:
+template <class Tag, class Native> class Quantity {
+  public:
+    static constexpr Quantity from_native(Native value) noexcept {
+        return Quantity(value);
+    }
+
+    constexpr Native native() const noexcept {
+        return value_;
+    }
+
+    friend constexpr auto operator<=>(const Quantity &, const Quantity &) noexcept = default;
+
+  private:
     constexpr explicit Quantity(Native value) noexcept : value_(value) {}
+
     Native value_;
 };
 
@@ -50,39 +57,38 @@ struct StandardTraits {
     using byte_count = ByteCount;
     using part_position = PartPosition;
     using part_count = PartCount;
-    template<class T>
-    using allocator = std::allocator<T>;
+    template <class T> using allocator = std::allocator<T>;
 };
 
-template<class Traits = StandardTraits>
+template <class Traits = StandardTraits>
 using BasicBytes = std::vector<Byte, typename Traits::template allocator<Byte>>;
-template<class Traits = StandardTraits>
-using BasicText = std::basic_string<char, std::char_traits<char>, typename Traits::template allocator<char>>;
+template <class Traits = StandardTraits>
+using BasicText =
+    std::basic_string<char, std::char_traits<char>, typename Traits::template allocator<char>>;
 using EncodedKey = BasicBytes<>;
 
-template<class Traits = StandardTraits>
-struct BasicIntegerPart {
+template <class Traits = StandardTraits> struct BasicIntegerPart {
     Sign sign = Sign::non_negative;
     BasicBytes<Traits> magnitude;
     std::optional<typename Traits::signed_integer> as_int64;
-    friend bool operator==(const BasicIntegerPart&, const BasicIntegerPart&) = default;
+    friend bool operator==(const BasicIntegerPart &, const BasicIntegerPart &) = default;
 };
 
-template<class Traits = StandardTraits>
-struct BasicPart {
+template <class Traits = StandardTraits> struct BasicPart {
     PartKind kind = PartKind::none;
     Direction direction = Direction::ascending;
-    std::variant<std::monostate, bool, BasicIntegerPart<Traits>, double,
-                 BasicText<Traits>, UuidBytes, typename Traits::unsigned_word> value;
+    std::variant<std::monostate, bool, BasicIntegerPart<Traits>, double, BasicText<Traits>,
+                 UuidBytes, typename Traits::unsigned_word>
+        value;
 };
 
-template<class Traits = StandardTraits>
-struct BasicKeyComparison {
+template <class Traits = StandardTraits> struct BasicKeyComparison {
     std::strong_ordering ordering;
     ComparisonStop stop;
     typename Traits::part_count matched_parts;
     // For a prefix ending, this is the next part present only in the longer key.
     std::optional<typename Traits::part_position> part;
+
     std::optional<typename Traits::part_position> last_matched_part() const noexcept {
         if (matched_parts.native() == 0) {
             return std::nullopt;
